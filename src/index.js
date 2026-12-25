@@ -1,5 +1,6 @@
 import { DurableObject } from 'cloudflare:workers';
 import {startMatch,startDeal,applyMove,settleSlap,chooseBotMove,privateView} from './engine.js';
+import {hub,verify,award} from './accounts.js';
 /** Authoritative online rooms and card actions. Cards never trust the client. */
 const headers={'content-type':'application/json; charset=utf-8','cache-control':'no-store'};
 const reply=(data,status=200)=>new Response(JSON.stringify(data),{status,headers});
@@ -14,6 +15,8 @@ export default {
   if(!url.pathname.startsWith('/api/'))return env.ASSETS.fetch(request);
   if(url.pathname==='/api/health')return reply({ok:true,stage:'playable-beta-v0.2'});
   try{
+   const h=url.pathname.match(/^\/api\/hub\/(account|profile|top|report|match|open|gift)$/);
+   if(h){const body=request.method==='POST'?await request.json():Object.fromEntries(url.searchParams);return reply(await env.HUB.getByName('main').call(h[1],body));}
    if(url.pathname==='/api/room/create'&&request.method==='POST'){
     const body=await request.json(),name=clean(body.name),size=Number(body.size);
     if(!name||![2,3,4].includes(size))return reply({error:'اكتب اسمك وحدد عدد اللاعبين 2 أو 3 أو 4.'},400);
@@ -35,6 +38,13 @@ export default {
   }catch(e){console.error('API failure',e);return reply({error:'تعذر إكمال الطلب، جرّب مرة ثانية.'},500);}
  }
 };
+export class Hub extends DurableObject {
+ // One instance serialises every account change.
+ run(job){const next=(this.queue||Promise.resolve()).then(job);this.queue=next.catch(()=>{});return next;}
+ call(path,body){return this.run(()=>hub(this.ctx.storage,path,body));}
+ check(id,key){return this.run(()=>verify(this.ctx.storage,id,key));}
+ pay(ids){return this.run(()=>award(this.ctx.storage,ids));}
+}
 export class GameRoom extends DurableObject {
  constructor(ctx,env){super(ctx,env);this.cached=undefined;}
  async load(){if(this.cached===undefined)this.cached=await this.ctx.storage.get('room')||null;return this.cached;}
@@ -47,7 +57,7 @@ export class GameRoom extends DurableObject {
   const active=this.activeIds(),seat=room.seats.findIndex(p=>p?.id===selfId);
   return {type:'state',code:room.code,size:room.size,phase:room.phase,hostId:room.hostId,partnerId:room.partnerId,settings:room.settings,
    yourself:selfId,ownSeat:seat, members:room.members.map(p=>({id:p.id,name:p.name,online:active.has(p.id),seat:p.seat,returns:p.returns||0})),
-   seats:room.seats.map(p=>p?{id:p.id,name:p.name,bot:p.bot,seat:p.seat,online:p.bot||active.has(p.id),ai:p.bot||(!active.has(p.id)&&room.started&&p.botActive)}:null),
+   seats:room.seats.map(p=>p?{id:p.id,name:p.name,acc:room.members.find(m=>m.id===p.id)?.acc,bot:p.bot,seat:p.seat,online:p.bot||active.has(p.id),ai:p.bot||(!active.has(p.id)&&room.started&&p.botActive)}:null),
    humanCount:room.members.filter(p=>!p.blocked).length,game:room.game?privateView(room.game,seat):null};
  }
  broadcast(room){for(const ws of this.sockets())this.send(ws,this.publicState(room,ws.deserializeAttachment()?.id));}
@@ -93,13 +103,20 @@ export class GameRoom extends DurableObject {
   }
   await this.ctx.storage.setAlarm(Math.max(now+50,at));
  }
- async persistAndBroadcast(room){await this.save(room);this.broadcast(room);await this.schedule(room);}
+ async payRound(room){
+  const r=room.game?.lastResult;if(!r||room.paid===r)return;
+  const key=room.game.deal+':'+JSON.stringify(r.individuals);if(room.paid===key)return;room.paid=key;
+  const best=Math.max(...r.individuals);
+  const ids=room.seats.flatMap((s,i)=>r.individuals[i]===best?[room.members.find(m=>m.id===s?.id)?.acc].filter(Boolean):[]);
+  if(ids.length)await this.env.HUB.getByName('main').pay(ids);
+ }
+ async persistAndBroadcast(room){await this.payRound(room);await this.save(room);this.broadcast(room);await this.schedule(room);}
  async fetch(request){
   const url=new URL(request.url);
   if(url.pathname==='/create'&&request.method==='POST'){
    if(await this.load())return reply({error:'الكود مستخدم.'},409);
    const {name,size}=await request.json(),id=crypto.randomUUID(),secret=token(),code=url.searchParams.get('code');
-   const room={code,size,phase:'lobby',hostId:id,partnerId:null,settings:{turnSeconds:20},started:false,game:null,
+   const room={code,size,phase:'lobby',hostId:id,partnerId:null,settings:{turnSeconds:10,slapSeconds:10},started:false,game:null,
     members:[{id,name,auth:secret,joinOrder:0,seat:null,returns:0,wasConnected:false,disconnectedAt:null,blocked:false}],seats:[],createdAt:Date.now()};
    await this.save(room);return reply({code,playerId:id,token:secret});
   }
@@ -127,7 +144,7 @@ export class GameRoom extends DurableObject {
    const id=url.searchParams.get('playerId'),key=url.searchParams.get('token');
    const p=room.members.find(p=>p.id===id&&p.auth===key);
    if(!p||p.blocked)return reply({error:'ما مسموح إلك ترجع للمباراة الحالية.'},403);
-   const hadConnection=p.wasConnected,wasGone=p.disconnectedAt!==null;
+   const hadConnection=p.wasConnected,wasGone=p.disconnectedAt!==null&&Date.now()-p.disconnectedAt>=20000;
    if(room.started&&hadConnection&&wasGone){
     if(p.returns>=3){p.blocked=true;await this.save(room);return reply({error:'استنفدت فرص الرجوع الثلاث لهالمباراة.'},403);}
     p.returns++;
@@ -150,17 +167,27 @@ export class GameRoom extends DurableObject {
   let cmd;try{cmd=JSON.parse(String(message));}catch{return;}
   const error=s=>this.send(ws,{type:'error',message:s});
   const host=room.hostId===senderId;
-  if(cmd.type==='choose_partner'){
+  if(cmd.type==='auth'){
+   if(!await this.env.HUB.getByName('main').check(String(cmd.id),String(cmd.key)))return;
+   if(room.members.some(m=>m!==p&&m.acc===String(cmd.id)))return;
+   p.acc=String(cmd.id);
+  }else if(cmd.type==='choose_partner'){
    if(!host||room.phase!=='lobby'||room.size!==4)return error('اختيار الشريك لمدير غرفة الأربعة قبل البدء فقط.');
    if(cmd.partnerId!==null&&!room.members.some(m=>m.id===cmd.partnerId&&m.id!==senderId))return error('اختار لاعب موجود.');
    room.partnerId=cmd.partnerId;
   }else if(cmd.type==='set_turn'){
    if(!host||room.phase!=='lobby')return error('إعدادات الدور لمدير الغرفة قبل البدء.');
-   if(![15,20,30,45,60].includes(Number(cmd.seconds)))return error('اختار وقت من القائمة.');
+   if(![5,10,15,20].includes(Number(cmd.seconds)))return error('اختار وقت من القائمة.');
    room.settings.turnSeconds=Number(cmd.seconds);
+  }else if(cmd.type==='set_slap'){
+   if(!host||room.phase!=='lobby'||![5,10,15,20].includes(Number(cmd.seconds)))return error('مدير الغرفة يختار قبل البدء.');
+   room.settings.slapSeconds=Number(cmd.seconds);
+  }else if(cmd.type==='say'){
+   const seat=room.seats.findIndex(s=>s?.id===senderId);
+   for(const w of this.sockets())this.send(w,{type:'say',seat,i:Number(cmd.i)});return;
   }else if(cmd.type==='start'){
    if(!host||room.phase!=='lobby')return error('فقط مدير الغرفة يكدر يبدأ.');
-   room.seats=this.arrangeSeats(room);room.game=startMatch(room.size,{turnSeconds:room.settings.turnSeconds});
+   room.seats=this.arrangeSeats(room);room.game=startMatch(room.size,{turnSeconds:room.settings.turnSeconds,slapSeconds:room.settings.slapSeconds});
    room.started=true;room.phase='playing';
   }else if(cmd.type==='move'){
    if(room.phase!=='playing'||!room.game)return error('المباراة ما بَدَت.');
@@ -176,7 +203,7 @@ export class GameRoom extends DurableObject {
   }else if(cmd.type==='restart'){
    if(!host||room.phase!=='finished')return error('إعادة المباراة لمدير الغرفة بعد النهاية.');
    room.members.forEach(m=>{m.returns=0;m.blocked=false;});
-   room.game=startMatch(room.size,{turnSeconds:room.settings.turnSeconds});room.phase='playing';
+   room.game=startMatch(room.size,{turnSeconds:room.settings.turnSeconds,slapSeconds:room.settings.slapSeconds});room.phase='playing';
   }else if(cmd.type==='leave'){
    if(room.phase==='lobby'){
     room.members=room.members.filter(m=>m.id!==senderId);
@@ -228,7 +255,7 @@ export class GameRoom extends DurableObject {
    }
   }
   room.phase=game.phase;
-  if(changed)await this.save(room);
+  if(changed){await this.payRound(room);await this.save(room);}
   if(changed)this.broadcast(room);
   await this.schedule(room);
  }

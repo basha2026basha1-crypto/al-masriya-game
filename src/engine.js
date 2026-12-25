@@ -1,7 +1,7 @@
 /** المصرية — pure, authoritative rules engine. No browser/server dependencies. */
 export const CARD_SUITS=['♠','♥','♦','♣'];
 export const RANKS=['A','2','3','4','5','6','7','8','9','10','J','Q','K'];
-export const pointValue=c=>!c?0:c.rank==='JOKER'?50:['10','J','Q','K'].includes(c.rank)?10:0;
+export const pointValue=c=>!c?0:c.rank==='JOKER'?50:['A','10','J','Q','K'].includes(c.rank)?10:0;
 export const cardText=c=>!c?'':c.rank==='JOKER'?'🃏':`${c.rank}${c.suit}`;
 export function makeDeck(random=Math.random){
  const cards=[];
@@ -37,7 +37,7 @@ function wonCardOrder(cards,rank){
  const captured=cards.filter(c=>c.rank!=='JOKER');
  return [...jokers,...captured];
 }
-const noCardsLeftInHand=game=>game.stock.length===0&&game.hands.every(h=>h.length===1);
+const noCardsLeftInHand=game=>game.stock.length===0&&game.hands.every(h=>h.length<=1);
 function revealIfEmpty(game,seat){
  if(game.table.length||!game.stock.length)return false;
  let joker=false;
@@ -72,10 +72,10 @@ function beginTurn(game,seat,now,draw=true){
  game.clock={kind:'turn',deadline:now+game.turnSeconds*1000};
  finishIfNeeded(game,now);
 }
-export function startMatch(size,{now=Date.now(),random=Math.random,turnSeconds=20}={}){
+export function startMatch(size,{now=Date.now(),random=Math.random,turnSeconds=10,slapSeconds=10}={}){
  if(![2,3,4].includes(size))throw Error('Invalid player count');
  const game={size,scores:Array(size===4?2:size).fill(0),phase:'playing',deal:0,starter:Math.floor(random()*size),
-  turnSeconds:Math.min(120,Math.max(10,Number(turnSeconds)||20)),history:[],visitCounter:0,lastVisit:Array(size).fill(0),lastTurn:0,
+  turnSeconds:Math.min(20,Math.max(5,Number(turnSeconds)||10)),slapSeconds:Math.min(20,Math.max(5,Number(slapSeconds)||10)),history:[],visitCounter:0,lastVisit:Array(size).fill(0),lastTurn:0,
   winner:null, pending:null,revision:0,notice:''};
  startDeal(game,now,random);return game;
 }
@@ -124,7 +124,7 @@ export function settleScoring(game){
  } else if(leaders.length===1)starter=leaders[0];
  else starter=leaders.slice().sort((a,b)=>game.lastVisit[b]-game.lastVisit[a])[0];
  const matchWinners=game.scores.map((v,i)=>v>=1000?i:-1).filter(v=>v>=0);
- const result={deal:game.deal,individuals,groups,awards,leaders,replay,nextStarter:starter};
+ const result={deal:game.deal,detail:game.piles.map((p,i)=>p.concat(game.hands[i]).filter(c=>pointValue(c)).reduce((o,c)=>(o[c.rank]=(o[c.rank]||0)+1,o),{})),individuals,groups,awards,leaders,replay,nextStarter:starter};
  game.history.push(result);game.lastResult=result;game.starter=starter;
  game.phase=matchWinners.length?'finished':'between';game.winner=matchWinners;
  game.clock=null;game.notice=replay?'تعادل — الجولة تنعاد وماكو نقاط.':`انتهت الجولة ${game.deal} — اضغط «الجولة التالية»`;
@@ -168,16 +168,17 @@ export function applyMove(game,seat,move,now=Date.now()){
  const choice=options.find(x=>x.cardId===move.cardId && x.source===move.source && (x.source==='table'?x.targetId===move.targetId:x.targetSeat===Number(move.targetSeat)));
  if(!choice)return err('الطگة غير مسموحة، اختار ورقة مطابقة أو جوكر.');
  const card=hand.splice(index,1)[0];
- const refilled=refillEmptyHand(game,seat);
+ const refilled=0;
  let originals=[];
  if(choice.source==='table'){
   const j=game.table.findIndex(c=>c.id===choice.targetId);originals.push(game.table.splice(j,1)[0]);
  } else {
   const pile=game.piles[choice.targetSeat];originals=pile.splice(pile.length-choice.cards,choice.cards);
+  while(pile.at(-1)?.rank==='JOKER')originals.unshift(pile.pop()); // الجوكر يروح ويه أوراقه
  }
- game.pending={cards:[...originals,card],rank:choice.rank,lastSeat:seat,touched:[seat],refilledSeats:refilled?[seat]:[],deadline:now+10000,botCheckAt:now+950};
+ game.pending={source:choice.source,from:choice.targetSeat,cards:[...originals,card],rank:choice.rank,lastSeat:seat,touched:[seat],refilledSeats:refilled?[seat]:[],deadline:now+game.slapSeconds*1000,botCheckAt:now+950};
  game.clock={kind:'slap',deadline:game.pending.deadline};
- game.notice=`اللاعب ${seat+1} طگ على ${choice.rank} — 10 ثواني للطگة التالية`;
+ game.notice=`اللاعب ${seat+1} طگ على ${choice.rank} — ${game.slapSeconds} ثواني للطگة التالية`;
  game.revision++;return ok();
 }
 function slap(game,seat,move,now){
@@ -191,17 +192,17 @@ function slap(game,seat,move,now){
  if(card.rank!==p.rank && card.rank!=='JOKER')return err('لازم تطگ بورقة مطابقة أو جوكر.');
  if(game.stock.length===0&&hand.length<=1)return err('آخر ورقة ما تنلعب حتى بالطگ.');
  hand.splice(idx,1);
- const refilled=refillEmptyHand(game,seat);
+ const refilled=0;
  p.cards.push(card);p.lastSeat=seat;p.touched.push(seat);
  if(refilled)(p.refilledSeats||=[]).push(seat);
- p.deadline=now+10000;p.botCheckAt=now+950;
+ p.deadline=now+game.slapSeconds*1000;p.botCheckAt=now+950;
  game.clock={kind:'slap',deadline:p.deadline};
- game.notice=`اللاعب ${seat+1} طگ — تجددت مهلة 10 ثواني`;
+ game.notice=`اللاعب ${seat+1} طگ — تجددت مهلة ${game.slapSeconds} ثواني`;
  game.revision++;return ok();
 }
 export function settleSlap(game,now=Date.now()){
  if(!game.pending)return false;
- const p=game.pending;game.piles[p.lastSeat].push(...wonCardOrder(p.cards,p.rank));game.pending=null;
+ const p=game.pending;game.piles[p.lastSeat].push(...wonCardOrder(p.cards,p.rank));game.pending=null;p.refilledSeats=[...new Set(p.touched)].filter(s=>refillEmptyHand(game,s));
  game.notice=`اللاعب ${p.lastSeat+1} فاز بالطگة (${p.cards.length} ورقات)`;
  if(noCardsLeftInHand(game)){game.lastTurn=p.lastSeat;game.lastVisit[p.lastSeat]=++game.visitCounter;settleScoring(game);}
  else beginTurn(game,p.lastSeat,now,!(p.refilledSeats||[]).includes(p.lastSeat));
@@ -241,6 +242,6 @@ export function privateView(game,seat){
  return {size:game.size,deal:game.deal,phase:game.phase,starter:game.starter,current:game.current,
   stockCount:game.stock.length,hand:seat>=0?game.hands[seat]:[],handCounts:game.hands.map(h=>h.length),
   piles:game.piles.map(p=>({count:p.length,top:p[p.length-1]||null,run:topRun(p).length})),
-  table:game.table,pending:game.pending?{cards:wonCardOrder(game.pending.cards,game.pending.rank),rank:game.pending.rank,lastSeat:game.pending.lastSeat,touched:game.pending.touched,deadline:game.pending.deadline}:null,
+  table:game.table,pending:game.pending?{source:game.pending.source,from:game.pending.from,cards:wonCardOrder(game.pending.cards,game.pending.rank),rank:game.pending.rank,lastSeat:game.pending.lastSeat,touched:game.pending.touched,deadline:game.pending.deadline}:null,
   scores:game.scores,notice:game.notice,clock:game.clock,revision:game.revision,lastResult:game.lastResult||null,historyLength:game.history.length,winner:game.winner};
 }
