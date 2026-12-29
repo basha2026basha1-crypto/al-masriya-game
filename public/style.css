@@ -68,3 +68,25 @@ input,select{background:#15100d;color:#f3e3bd;border-color:#c9a24b}.me,dialog,.r
 .partner-pick{display:grid;grid-template-columns:1fr 130px;gap:8px;align-items:center}.partner-pick select{width:100%}.start-btn{font-size:22px;padding:10px}.waiting{font-size:12px;text-align:center;opacity:.8}
 #profileBox{text-align:center}#profileBox[open]{display:flex;flex-direction:column;align-items:center;gap:10px}#profileBox img{width:96px;height:96px;border-radius:50%;border:3px solid #e8c46a;object-fit:cover}
 #avatar{background-size:cover;background-position:center}
+
+/* Dark premium theme */
+:root{--bg:#141414;--card:#1f1f1f;--red:#c0392b;--gold:#f1c40f}
+html,body,button,input,select{font-family:Tajawal,system-ui,sans-serif}
+html,body{height:100dvh;overflow:hidden}
+body,.wood-grain,.home-shell,.room-shell{background:var(--bg);color:#f5f5f5}
+.main-card,dialog,.result-box,.player-label,.scoreboard>*,.seat,.toast{background:var(--card);border-color:#333}
+.main-card{border:1px solid #333;border-radius:20px;padding:20px}
+.main-card h1{color:var(--gold);text-shadow:none}
+button{background:#2b2b2b;color:#fff;border:1px solid #444}
+.main-action.primary,.form-submit,.start-btn,.slap-button,.discard-button{background:var(--red);border-color:var(--red)}
+.play-table{border:6px solid #2b2b2b;outline:1px solid var(--gold);background:radial-gradient(ellipse,#149963,#0a5a3b 60%,#06331f)}
+.acting .player-face{background:conic-gradient(var(--gold) calc(var(--p,1)*1turn),#0006 0)}
+.my-cards>.hand-card.dim{filter:brightness(.45)}
+.my-cards>.hand-card{transition:translate .15s}
+
+.bottom-nav{position:fixed;bottom:env(safe-area-inset-bottom);left:0;right:0;display:flex;background:#1f1f1f;z-index:20}.bottom-nav button{flex:1;border:0;font-size:12px;padding:10px 2px}
+.home-shell{padding-bottom:60px}.list{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;justify-content:center}.list>div{width:100%}.take{direction:ltr;display:flex;flex-wrap:wrap;gap:4px}
+.tools{position:fixed;top:34px;left:50%;translate:-50%;display:flex;gap:4px;z-index:20}.tools button{font-size:11px;padding:2px 8px;white-space:nowrap}
+.bubble,.emoji{position:fixed;z-index:80;pointer-events:none}.bubble{background:#fff;color:#141414;border-radius:14px;padding:6px 10px}.emoji{font-size:34px}
+body[data-felt=blue] .play-table{background:radial-gradient(ellipse,#1c6ea4,#0a2740)}body[data-felt=red] .play-table{background:radial-gradient(ellipse,#8e2b3a,#2e0a10)}
+.my-cards.dealing>*{animation:deal .5s ease-out}@keyframes deal{from{transform:translateY(-40vh) rotate(-20deg);opacity:0}}
