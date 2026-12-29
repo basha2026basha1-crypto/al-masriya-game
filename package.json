@@ -1,13 +1,13 @@
 {
   "name": "al-masriya-web",
-  "version": "1.5.0",
+  "version": "2.0.0",
   "private": true,
   "type": "module",
   "scripts": {
     "dev": "wrangler dev --local",
     "deploy": "wrangler deploy",
     "test": "node --test tests/*.test.mjs",
-    "check": "node --check src/index.js && node --check src/engine.js && node --check public/app.js && npm test"
+    "check": "node --check src/index.js && node --check src/engine.js && node --check public/app.js && node --check public/admin.js && node --check public/login.js && npm test"
   },
   "devDependencies": {
     "wrangler": "^4.0.0"
